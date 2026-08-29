@@ -869,15 +869,6 @@ function Plan({ state, calc, update, groupView, setGroupView, isLocked }) {
 
   const setCat = (id, patch) =>
     update((s) => ({ ...s, categories: s.categories.map((c) => (c.id === id ? { ...c, ...patch } : c)) }));
-  const togglePaid = (c) =>
-    update((s) => {
-      const m = s.months[s.current];
-      const has = m.txns.some((t) => t.cat === c.id && t.fixed);
-      const txns = has
-        ? m.txns.filter((t) => !(t.cat === c.id && t.fixed))
-        : [...m.txns, { id: uid(), cat: c.id, amount: c.planned, date: new Date().toISOString().slice(0, 10), fixed: true, note: "Fixed cost" }];
-      return { ...s, months: { ...s.months, [s.current]: { ...m, txns } } };
-    });
   // Half-payment logic: click cycles unpaid → 1st half paid → 2nd half paid → unpaid
   // Alison is paid fortnightly, so each fixed bill is paid in two halves per month.
   const fixedPayCount = (catId) =>
