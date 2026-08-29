@@ -307,6 +307,18 @@ function migrate(state) {
     s = { ...s, accounts, migratedAlisonV2: true };
   }
 
+  // V3: ensure payEntries exists on every month's income object
+  if (!s.migratedAlisonV3) {
+    const months = { ...s.months };
+    for (const id in months) {
+      const inc = months[id].income || {};
+      if (!inc.payEntries) {
+        months[id] = { ...months[id], income: { ...inc, payEntries: [] } };
+      }
+    }
+    s = { ...s, months, migratedAlisonV3: true };
+  }
+
   return s;
 }
 
@@ -1201,26 +1213,73 @@ function IncomeRow({ label, val, set, hint }) {
 
 function IncomeSheet({ state, calc, update, onClose }) {
   const m = state.months[state.current];
-  const [salary, setSalary] = useState(m.income.salary);
+
+  // Initialise pay entries from saved payEntries, or seed from existing salary if present
+  const [payEntries, setPayEntries] = useState(() => {
+    if (m.income.payEntries && m.income.payEntries.length > 0) return m.income.payEntries;
+    if (m.income.salary > 0) return [{ id: uid(), amount: String(m.income.salary), label: "Pay 1" }];
+    return [{ id: uid(), amount: "", label: "Pay 1" }];
+  });
   const [other, setOther] = useState(m.income.other);
   const [prior, setPrior] = useState(m.income.prior);
 
+  const addEntry = () =>
+    setPayEntries((prev) => [...prev, { id: uid(), amount: "", label: `Pay ${prev.length + 1}` }]);
+  const removeEntry = (id) =>
+    setPayEntries((prev) => prev.filter((e) => e.id !== id));
+  const updateEntry = (id, field, val) =>
+    setPayEntries((prev) => prev.map((e) => (e.id === id ? { ...e, [field]: val } : e)));
+
+  const totalSalary = payEntries.reduce((s, e) => s + (parseFloat(e.amount) || 0), 0);
+  const effectivePrior = calc.isEarliest ? (+prior || 0) : calc.prior;
+
   const save = () => {
+    const cleanEntries = payEntries.map((e) => ({ ...e, amount: parseFloat(e.amount) || 0 }));
     update((s) => ({
       ...s,
       months: { ...s.months, [s.current]: { ...m, income: {
-        salary: +salary || 0, other: +other || 0,
+        salary: totalSalary, other: +other || 0,
         prior: calc.isEarliest ? (+prior || 0) : (m.income.prior || 0),
+        payEntries: cleanEntries,
       } } },
     }));
     onClose();
   };
 
-  const effectivePrior = calc.isEarliest ? (+prior || 0) : calc.prior;
-
   return (
     <Sheet title={`Income · ${monthMeta(state.current).label}`} onClose={onClose}>
-      <IncomeRow label="After-tax salary" val={salary} set={setSalary} hint={`plan ${fmt(state.plan.income.salary)}`} />
+      <div className="bt-inc-section-h">Pay entries</div>
+      {payEntries.map((e, i) => (
+        <div key={e.id} className="bt-payentry-row">
+          <input
+            className="bt-input bt-payentry-label"
+            value={e.label}
+            placeholder={`Pay ${i + 1}`}
+            onChange={(ev) => updateEntry(e.id, "label", ev.target.value)}
+          />
+          <div className="bt-amount-in sm" style={{ flex: "0 0 auto" }}>
+            <span>€</span>
+            <input className="bt-input bt-mono" type="number" inputMode="decimal"
+              value={e.amount} placeholder="0.00"
+              onFocus={(ev) => ev.target.select()}
+              onChange={(ev) => updateEntry(e.id, "amount", ev.target.value)} />
+          </div>
+          {payEntries.length > 1 && (
+            <button type="button" className="bt-del" onClick={() => removeEntry(e.id)} aria-label="Remove pay entry">
+              <Trash2 size={13} />
+            </button>
+          )}
+        </div>
+      ))}
+      <button type="button" className="bt-add-cat" onClick={addEntry} style={{ marginBottom: 8 }}>
+        <Plus size={14} /> Add pay entry
+      </button>
+      <div className="bt-inc-row">
+        <div className="bt-inc-l">Total pay</div>
+        <div className="bt-mono" style={{ fontSize: 15, fontWeight: 600 }}>{fmt(totalSalary)}</div>
+      </div>
+
+      <div className="bt-inc-section-h" style={{ marginTop: 8 }}>Other</div>
       <IncomeRow label="Other income" val={other} set={setOther} />
       {calc.isEarliest ? (
         <IncomeRow label="Starting balance" val={prior} set={setPrior} hint="money on hand before this month" />
@@ -1236,7 +1295,7 @@ function IncomeSheet({ state, calc, update, onClose }) {
       </div>
       <div className="bt-inc-total bt-mono">
         <span>Available</span>
-        <strong>{fmt((+salary || 0) + (+other || 0) + effectivePrior + calc.loggedIncome)}</strong>
+        <strong>{fmt(totalSalary + (+other || 0) + effectivePrior + calc.loggedIncome)}</strong>
       </div>
       <button className="bt-primary" onClick={save}>Save income</button>
     </Sheet>
@@ -1952,6 +2011,7 @@ function Style() {
   return (
     <style>{`
       @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+      html, body { padding: 0; margin: 0; }
       .bt-root{--bg:#14161A;--surface:#1C1F26;--surface2:#242833;--line:#2E333F;
         --text:#E8EAED;--muted:#8A909C;--under:#4FB477;--over:#E0695C;--accent:#C9A24A;
         --hero:linear-gradient(160deg,#1F232C,#181B21);--header-bg:rgba(20,22,26,.85);--nav-bg:rgba(20,22,26,.92);
@@ -1971,7 +2031,7 @@ function Style() {
       .bt-center{display:flex;align-items:center;justify-content:center;min-height:60vh;}
 
       .bt-header{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;
-        gap:8px;padding:14px 16px;background:var(--header-bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--line);}
+        gap:8px;padding:14px 16px;padding-top:calc(14px + env(safe-area-inset-top));background:var(--header-bg);backdrop-filter:blur(12px);border-bottom:1px solid var(--line);}
       .bt-hdr-right{display:flex;align-items:center;gap:8px;}
       .bt-month{text-align:center;flex:1;min-width:0;} .bt-month-name{font-weight:600;font-size:17px;letter-spacing:.2px;}
       .bt-month-sub{font-size:11px;color:var(--muted);margin-top:2px;}
@@ -2134,6 +2194,9 @@ function Style() {
       .bt-seg button.is-on{background:var(--accent);color:#171717;}
       .bt-seg button.income.is-on{background:var(--under);color:#0e1a13;}
       .bt-inc-row{display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-bottom:1px solid var(--line);}
+      .bt-inc-section-h{font-size:11px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);padding:10px 0 4px;}
+      .bt-payentry-row{display:flex;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);}
+      .bt-payentry-label{flex:1;min-width:0;font-size:13px;}
       .bt-inc-l{font-size:14px;font-weight:500;}
       .bt-inc-total{display:flex;justify-content:space-between;align-items:center;padding:16px 0 4px;font-size:16px;}
       .bt-inc-total strong{font-size:18px;}
