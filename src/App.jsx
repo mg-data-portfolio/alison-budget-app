@@ -595,15 +595,6 @@ function AppInner() {
     const target = state.months[thisMonthId] ? thisMonthId : monthIds[monthIds.length - 1];
     update((s) => ({ ...s, current: target }));
   };
-  const paydayDate = computePaydayDate(state.current);
-  const paydayLabel = paydayDate.toLocaleDateString("en-IE", { day: "2-digit", month: "short", year: "numeric" });
-  const todayMidnight = new Date();
-  todayMidnight.setHours(0, 0, 0, 0);
-  const paydayMidnight = new Date(paydayDate);
-  paydayMidnight.setHours(0, 0, 0, 0);
-  const daysUntilPayday = Math.round((paydayMidnight - todayMidnight) / 86400000);
-  const isPaid = daysUntilPayday <= 0;
-  const countdownLabel = daysUntilPayday === 0 ? "today" : daysUntilPayday === 1 ? "in 1 day" : `in ${daysUntilPayday} days`;
 
   return (
     <div className={rootClass}>
@@ -617,9 +608,6 @@ function AppInner() {
           <div className="bt-month-name">
             {isLocked && <Lock size={12} style={{ display: "inline", marginRight: 5, opacity: 0.5, verticalAlign: "middle" }} />}
             {monthMeta(state.current).label}
-          </div>
-          <div className="bt-month-sub bt-mono">
-            {isPaid ? `Paid: ${paydayLabel}` : `Payday: ${paydayLabel} · ${countdownLabel}`}
           </div>
         </div>
         <div className="bt-hdr-right">
@@ -890,19 +878,27 @@ function Plan({ state, calc, update, groupView, setGroupView, isLocked }) {
         : [...m.txns, { id: uid(), cat: c.id, amount: c.planned, date: new Date().toISOString().slice(0, 10), fixed: true, note: "Fixed cost" }];
       return { ...s, months: { ...s.months, [s.current]: { ...m, txns } } };
     });
-  const allFixedPaid = calc.fixed.count > 0 && calc.fixed.paidCount === calc.fixed.count;
-  const toggleAllFixed = () =>
+  // Half-payment logic: click cycles unpaid → 1st half paid → 2nd half paid → unpaid
+  // Alison is paid fortnightly, so each fixed bill is paid in two halves per month.
+  const fixedPayCount = (catId) =>
+    (state.months[state.current].txns || []).filter((t) => t.cat === catId && t.fixed).length;
+
+  const togglePaid = (c) =>
     update((s) => {
       const m = s.months[s.current];
+      const fixedTxns = m.txns.filter((t) => t.cat === c.id && t.fixed);
+      const half = Math.round(c.planned * 50) / 100; // c.planned / 2, rounded to 2dp
       const today = new Date().toISOString().slice(0, 10);
       let txns;
-      if (allFixedPaid) {
-        txns = m.txns.filter((t) => !t.fixed);
+      if (fixedTxns.length === 0) {
+        // Unpaid → pay first half
+        txns = [...m.txns, { id: uid(), cat: c.id, amount: half, date: today, fixed: true, note: "Fixed (1st fortnight)" }];
+      } else if (fixedTxns.length === 1) {
+        // First half paid → pay second half
+        txns = [...m.txns, { id: uid(), cat: c.id, amount: half, date: today, fixed: true, note: "Fixed (2nd fortnight)" }];
       } else {
-        const paidIds = new Set(m.txns.filter((t) => t.fixed).map((t) => t.cat));
-        const add = s.categories.filter((c) => c.fixed && !paidIds.has(c.id))
-          .map((c) => ({ id: uid(), cat: c.id, amount: c.planned, date: today, fixed: true, note: "Fixed cost" }));
-        txns = [...m.txns, ...add];
+        // Both halves paid → clear all fixed txns for this category
+        txns = m.txns.filter((t) => !(t.cat === c.id && t.fixed));
       }
       return { ...s, months: { ...s.months, [s.current]: { ...m, txns } } };
     });
@@ -913,12 +909,6 @@ function Plan({ state, calc, update, groupView, setGroupView, isLocked }) {
     <div className="bt-stack">
       {groupView && (
         <button className="bt-back" onClick={() => setGroupView(null)}><ChevronLeft size={16} /> All groups</button>
-      )}
-      {calc.fixed.count > 0 && (
-        <button type="button" className={"bt-payall" + (allFixedPaid ? " on" : "")} onClick={toggleAllFixed}>
-          <span><Check size={15} strokeWidth={3} /> {allFixedPaid ? "All fixed bills paid" : `Pay all fixed bills (${calc.fixed.count - calc.fixed.paidCount} left · ${fmt(calc.fixed.remaining)})`}</span>
-          <span className="bt-mono bt-muted">{allFixedPaid ? "tap to clear" : "tap to pay"}</span>
-        </button>
       )}
       {shown.map((g) => {
         const gc = calc.groups.find((x) => x.id === g.id);
@@ -943,11 +933,16 @@ function Plan({ state, calc, update, groupView, setGroupView, isLocked }) {
                     <button type="button" className={"bt-fixed-toggle" + (c.fixed ? " on" : "")} onClick={() => setCat(c.id, { fixed: !c.fixed })}>
                       {c.fixed ? "Fixed bill — tick to pay" : "Variable — log as you spend"}
                     </button>
-                    {c.fixed && (
-                      <button type="button" className={"bt-paybtn" + (c.paid ? " on" : "")} onClick={() => togglePaid(c)}>
-                        {c.paid ? <><Check size={15} strokeWidth={3} /> Paid {fmt(c.planned)} — tap to undo</> : `Mark as paid (${fmt(c.planned)})`}
-                      </button>
-                    )}
+                    {c.fixed && (() => {
+                      const halves = fixedPayCount(c.id);
+                      const half = Math.round(c.planned * 50) / 100;
+                      const label = halves === 0 ? `Pay 1st fortnight (${fmt(half)})` : halves === 1 ? `Pay 2nd fortnight (${fmt(half)})` : `Paid in full (${fmt(c.planned)}) — tap to clear`;
+                      return (
+                        <button type="button" className={"bt-paybtn" + (halves > 0 ? " on" : "")} onClick={() => togglePaid(c)}>
+                          {halves === 2 && <Check size={15} strokeWidth={3} />} {label}
+                        </button>
+                      );
+                    })()}
                     {!c.fixed && (
                       <button type="button" className={"bt-fixed-toggle" + (c.rollover ? " on" : "")} onClick={() => setCat(c.id, { rollover: !c.rollover })}>
                         {c.rollover ? "Rollover on — unspent carries to next month" : "Rollover off — resets each month"}
@@ -956,16 +951,28 @@ function Plan({ state, calc, update, groupView, setGroupView, isLocked }) {
                   </div>
                 ) : (
                   <div className="bt-line-row">
-                    {c.fixed && (
-                      <button type="button" className={"bt-tick" + (c.paid ? " on" : "")} onClick={() => togglePaid(c)}
-                        aria-label={c.paid ? "Mark unpaid" : "Mark paid"} aria-pressed={c.paid}>
-                        <Check size={15} strokeWidth={3} />
-                      </button>
-                    )}
+                    {c.fixed && (() => {
+                      const halves = fixedPayCount(c.id);
+                      return (
+                        <button
+                          type="button"
+                          className={"bt-tick" + (halves === 2 ? " on" : halves === 1 ? " half" : "")}
+                          onClick={() => togglePaid(c)}
+                          title={halves === 0 ? "Pay 1st fortnight" : halves === 1 ? "Pay 2nd fortnight" : "Clear payments"}
+                          aria-label={halves === 2 ? "Mark unpaid" : "Mark paid"}
+                        >
+                          {halves === 1 ? "½" : <Check size={15} strokeWidth={3} />}
+                        </button>
+                      );
+                    })()}
                     <button type="button" className="bt-line-main" onClick={() => { if (!isLocked) setEditing(c.id); }}>
                       <div className={"bt-line-name" + (c.paid ? " paid" : "")}>
                         {c.name}
-                        {c.fixed && <span className="bt-tag">{c.paid ? "paid" : "fixed"}</span>}
+                        {c.fixed && (() => {
+                          const halves = fixedPayCount(c.id);
+                          const label = halves === 2 ? "paid" : halves === 1 ? "½ paid" : "fixed";
+                          return <span className={"bt-tag" + (halves === 1 ? " near" : "")}>{label}</span>;
+                        })()}
                         {c.rollover && <span className="bt-tag">rollover</span>}
                         {c.level === "near" && <span className="bt-tag near">near</span>}
                         {c.level === "over" && <span className="bt-tag over">over</span>}
@@ -2040,6 +2047,7 @@ function Style() {
       .bt-tick svg{opacity:.25;}
       .bt-tick.on{background:var(--accent);border-color:var(--accent);color:#171717;}
       .bt-tick.on svg{opacity:1;}
+      .bt-tick.half{background:rgba(201,162,74,.15);border-color:var(--accent);color:var(--accent);font-size:14px;font-weight:700;}
       .bt-tag{font-size:9px;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);
         border:1px solid var(--line);border-radius:5px;padding:1px 5px;}
       .bt-line-name.paid .bt-tag{color:var(--accent);border-color:rgba(201,162,74,.4);}
